@@ -11,7 +11,7 @@ Made for [headhunter](https://github.com/tamirre/headhunter)'s assets, built the
 mode UI.
 
 ```
-./run.sh ~/headhunter/assets                  # every model under it
+./run.sh ~/headhunter/assets                  # every model under it (or drop a folder on the window)
 ./run.sh path/to/model.glb                    # that one (the others next to it in the list)
 ./run.sh ~/headhunter/assets --check          # load every one, a line about each, then quit
 ./run.sh path/to/model.glb --shot             # a picture of each page (shot_0..7.png), then quit

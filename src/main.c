@@ -2,7 +2,7 @@
 // with views of what's in its vertices, and everything in the file as pages of text.
 // See README.md.
 //
-//   ./run.sh                     the models under the current folder
+//   ./run.sh                     the models under the current folder (or drop a folder on the window)
 //   ./run.sh path/to/folder      the models under it
 //   ./run.sh path/to/file.glb    that one (and the others next to it)
 //   ./run.sh file.glb --shot     a picture of each page, then quit
@@ -335,6 +335,48 @@ static void PageUI(UI* ui, Page* page, const LoadedFile* f, float height)
 	UIEndScroll(ui);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The list of models: every .gltf and .glb under a folder (or next to a file). Its own arena:
+// opening another folder clears it.
+// ---------------------------------------------------------------------------------------------
+
+typedef struct ModelList
+{
+	Arena* arena;
+	FilePathList files;     // raylib's (UnloadDirectoryFiles)
+	const char** names;     // each as the list shows it: under the folder
+	char* root;
+	int current;
+} ModelList;
+
+static void OpenPath(ModelList* list, const char* path)
+{
+	if (!list->arena) list->arena = ArenaAlloc(1ull << 30, "list");
+	if (list->files.paths) UnloadDirectoryFiles(list->files);
+	ArenaClear(list->arena);
+	bool single = FileExists(path) && !DirectoryExists(path);
+	list->root = PushStringF(list->arena, "%s", single ? GetDirectoryPath(path) : path);
+	list->files = DirectoryExists(list->root) ? LoadDirectoryFilesEx(list->root, ".gltf;.glb", !single) : (FilePathList){ 0 };
+	// Sorted (an insertion sort: a few hundred names)
+	for (unsigned i = 1; i < list->files.count; i++)
+		for (unsigned j = i; j > 0 && strcmp(list->files.paths[j - 1], list->files.paths[j]) > 0; j--)
+		{
+			char* t = list->files.paths[j];
+			list->files.paths[j] = list->files.paths[j - 1];
+			list->files.paths[j - 1] = t;
+		}
+	list->names = PushArray(list->arena, const char*, list->files.count + 1);
+	size_t rootLength = strlen(list->root);
+	for (unsigned i = 0; i < list->files.count; i++)
+	{
+		const char* name = list->files.paths[i] + (strncmp(list->files.paths[i], list->root, rootLength) == 0 ? rootLength : 0);
+		while (*name == '/') name++;
+		list->names[i] = PushStringF(list->arena, "%s", name);
+	}
+	list->current = list->files.count > 0 ? 0 : -1;
+	for (unsigned i = 0; single && i < list->files.count; i++) if (strcmp(GetFileName(list->files.paths[i]), GetFileName(path)) == 0) list->current = (int)i;
+}
+
 static const char* MemoryText(Arena* a) { return a ? TextFormat("%s %.1f MB (peak %.1f)", a->name, a->pos / 1048576.0, a->peak / 1048576.0) : ""; }
 
 // ---------------------------------------------------------------------------------------------
@@ -360,23 +402,11 @@ int main(int argc, char** argv)
 	Arena* program = ArenaAlloc(1ull << 30, "program");
 	Arena* frame = ArenaAlloc(1ull << 30, "frame");
 
-	// The files: every .gltf and .glb under the folder (or next to the file given)
-	bool single = FileExists(start) && !DirectoryExists(start);
-	char* root = PushStringF(program, "%s", single ? GetDirectoryPath(start) : start);
-	FilePathList files = LoadDirectoryFilesEx(root, ".gltf;.glb", !single);
-	if (files.count == 0) { printf("No .gltf or .glb files under %s\n", root); CloseWindow(); return 1; }
-	// Sorted, and each one's name as the list shows it (under the folder), for the program's life
-	const char** names = PushArray(program, const char*, files.count);
-	for (unsigned i = 1; i < files.count; i++)
-		for (unsigned j = i; j > 0 && strcmp(files.paths[j - 1], files.paths[j]) > 0; j--) { char* t = files.paths[j]; files.paths[j] = files.paths[j - 1]; files.paths[j - 1] = t; }
-	for (unsigned i = 0; i < files.count; i++)
-	{
-		const char* name = files.paths[i] + (strncmp(files.paths[i], root, strlen(root)) == 0 ? strlen(root) : 0);
-		while (*name == '/') name++;
-		names[i] = PushStringF(program, "%s", name);
-	}
-	int current = 0;
-	for (unsigned i = 0; single && i < files.count; i++) if (strcmp(GetFileName(files.paths[i]), GetFileName(start)) == 0) current = (int)i;
+	// The models: the folder given (or the current one). Another can be dropped on the window.
+	static ModelList list;
+	OpenPath(&list, start);
+	FilePathList files = list.files;
+	const char** names = list.names;
 
 	View v = { .grid = true };
 	const char* dir = GetApplicationDirectory();
@@ -390,6 +420,7 @@ int main(int argc, char** argv)
 	// --check: every file loaded and every page built, a line about each, then quit
 	if (check)
 	{
+		if (files.count == 0) { printf("No .gltf or .glb files under %s\n", list.root); CloseWindow(); return 1; }
 		static LoadedFile f;
 		static Page checkPages[PAGE_COUNT];
 		int bad = 0;
@@ -413,12 +444,31 @@ int main(int argc, char** argv)
 	static LoadedFile file;
 	static Page pages[PAGE_COUNT];
 	int page = PAGE_OVERVIEW, loaded = -1, shotStep = 0, shotFrames = 0;
+	int current = list.current;
 	float listScroll = 0;
 	bool scrollListToCurrent = true;
 
 	while (!WindowShouldClose())
 	{
 		ArenaClear(frame);
+		// A folder or a model dropped on the window: the list becomes that
+		if (IsFileDropped())
+		{
+			FilePathList dropped = LoadDroppedFiles();
+			if (dropped.count > 0)
+			{
+				OpenPath(&list, dropped.paths[0]);
+				files = list.files;
+				names = list.names;
+				current = list.current;
+				loaded = -1;
+				listScroll = 0;
+				scrollListToCurrent = true;
+				UnloadFile(&file);
+				for (int p = 0; p < PAGE_COUNT; p++) ClearPage(&pages[p]);
+			}
+			UnloadDroppedFiles(dropped);
+		}
 		float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
 		Rectangle viewArea = { LIST_WIDTH, 0, W - LIST_WIDTH - INFO_WIDTH, H };
 
@@ -432,8 +482,8 @@ int main(int argc, char** argv)
 
 		// Keys (the UI's own are Tab, Enter, Left and Right: they move and use its focus)
 		int before = current;
-		if (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN)) current = (current + 1) % (int)files.count;
-		if (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP)) current = (current + (int)files.count - 1) % (int)files.count;
+		if (files.count > 0 && (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN))) current = (current + 1) % (int)files.count;
+		if (files.count > 0 && (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP))) current = (current + (int)files.count - 1) % (int)files.count;
 		if (current != before) scrollListToCurrent = true;
 		for (int p = 0; p < PAGE_COUNT; p++) if (IsKeyPressed(KEY_ONE + p)) page = p;
 		if (IsKeyPressed(KEY_V)) v.mode = (v.mode + 1) % MODE_COUNT;
@@ -505,7 +555,7 @@ int main(int argc, char** argv)
 		if (v.clip != clipBefore) { v.clipTime = 0; BuildAnimationPage(&pages[PAGE_ANIMATION], &file, v.clip); }
 
 		// A new file: chosen by the keys or the list
-		if (current != loaded)
+		if (current >= 0 && current != loaded)
 		{
 			LoadFile(&file, files.paths[current], v.shader);
 			loaded = current;
@@ -550,7 +600,15 @@ int main(int argc, char** argv)
 		DrawDemoText(GetFileName(file.path), x, 12, 24, WHITE);
 		DrawDemoText(TextFormat("%d vertices, %d triangles, %d meshes, %d materials, %d bones, %d clips", vertices, triangles,
 			file.model.meshCount, file.model.materialCount, file.model.boneCount, file.clipCount), x, 42, 16, ToneColor(TONE_DIM));
-		if (!file.modelOk) DrawDemoText("raylib couldn't load this one: the pages say what's in it", x, 64, 16, ToneColor(TONE_WARN));
+		if (files.count == 0)
+		{
+			// Nothing to show: say how to get something
+			int cy = (int)H / 2 - 60;
+			DrawDemoText(TextFormat("No .gltf or .glb models under %s", list.root), x, cy, 24, ToneColor(TONE_WARN));
+			DrawDemoText("Drop a folder (or a model) onto this window,", x, cy + 40, 20, ToneColor(TONE_TEXT));
+			DrawDemoText("or start it with one:   ./run.sh ~/headhunter/assets", x, cy + 68, 20, ToneColor(TONE_TEXT));
+		}
+		else if (!file.modelOk) DrawDemoText("raylib couldn't load this one: the pages say what's in it", x, 64, 16, ToneColor(TONE_WARN));
 		DrawDemoText("drag turn   right-drag slide   wheel zoom   up/down model   1-7 page   tab the panel", x, (int)H - 46, 16, ToneColor(TONE_DIM));
 		double pagesMB = 0;
 		for (int p = 0; p < PAGE_COUNT; p++) pagesMB += pages[p].arena ? pages[p].arena->pos / 1048576.0 : 0;
@@ -570,7 +628,8 @@ int main(int argc, char** argv)
 	for (int p = 0; p < PAGE_COUNT; p++) FreePage(&pages[p]);
 	if (v.canvas.id) UnloadRenderTexture(v.canvas);
 	UnloadShader(v.shader);
-	UnloadDirectoryFiles(files);
+	if (list.files.paths) UnloadDirectoryFiles(list.files);
+	ArenaRelease(list.arena);
 	ArenaRelease(frame);
 	ArenaRelease(program);
 	CloseWindow();
