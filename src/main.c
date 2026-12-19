@@ -2,7 +2,7 @@
 // with views of what's in its vertices, and everything in the file as pages of text.
 // See README.md.
 //
-//   ./run.sh                     the models under the current folder (or drop a folder on the window)
+//   ./run.sh                     asks for a folder or a model (or drop one on the window)
 //   ./run.sh path/to/folder      the models under it
 //   ./run.sh path/to/file.glb    that one (and the others next to it)
 //   ./run.sh file.glb --shot     a picture of each page, then quit
@@ -15,11 +15,16 @@
 #include "rlgl.h"
 #include "viewer.h"
 #include "ui.h"
+#include "browser.h"
 #include "font.h"
+#include "embed.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+EMBED(VIEW_VS, "shaders/view.vs");
+EMBED(VIEW_FS, "shaders/view.fs");
 
 #ifndef MAX_MATERIAL_MAPS
 #define MAX_MATERIAL_MAPS 12   // (raylib's, from its config.h)
@@ -299,7 +304,7 @@ static void DrawView(View* v, const LoadedFile* f, Rectangle area, Arena* frame)
 // The UI
 // ---------------------------------------------------------------------------------------------
 
-static Color ToneColor(int tone)
+Color ToneColor(int tone)
 {
 	switch (tone)
 	{
@@ -370,7 +375,7 @@ static void OpenPath(ModelList* list, const char* path)
 	for (unsigned i = 0; i < list->files.count; i++)
 	{
 		const char* name = list->files.paths[i] + (strncmp(list->files.paths[i], list->root, rootLength) == 0 ? rootLength : 0);
-		while (*name == '/') name++;
+		while (*name == '/' || *name == '\\') name++;
 		list->names[i] = PushStringF(list->arena, "%s", name);
 	}
 	list->current = list->files.count > 0 ? 0 : -1;
@@ -384,13 +389,15 @@ static const char* MemoryText(Arena* a) { return a ? TextFormat("%s %.1f MB (pea
 int main(int argc, char** argv)
 {
 	bool shot = false, check = false;
-	const char* start = ".";
+	const char* start = NULL;
 	for (int i = 1; i < argc; i++)
 	{
 		if (strcmp(argv[i], "--shot") == 0) shot = true;
 		else if (strcmp(argv[i], "--check") == 0) check = true;
 		else start = argv[i];
 	}
+	bool browsing = !start && !shot && !check;   // no path: ask for one
+	if (!start) start = ".";
 	SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT);
 	InitWindow(1680, 940, "slopview");
 	SetWindowMinSize(1280, 640);
@@ -402,15 +409,17 @@ int main(int argc, char** argv)
 	Arena* program = ArenaAlloc(1ull << 30, "program");
 	Arena* frame = ArenaAlloc(1ull << 30, "frame");
 
-	// The models: the folder given (or the current one). Another can be dropped on the window.
+	// The models: the folder given, or the one picked in the browser (which starts in the
+	// current one). Another can be dropped on the window.
 	static ModelList list;
-	OpenPath(&list, start);
+	static Browser browser;
+	if (browsing) BrowserGoTo(&browser, GetWorkingDirectory());
+	else OpenPath(&list, start);
 	FilePathList files = list.files;
 	const char** names = list.names;
 
 	View v = { .grid = true };
-	const char* dir = GetApplicationDirectory();
-	v.shader = LoadShader(TextFormat("%s../shaders/view.vs", dir), TextFormat("%s../shaders/view.fs", dir));
+	v.shader = LoadShaderFromMemory((const char*)VIEW_VS, (const char*)VIEW_FS);
 	v.locMode = GetShaderLocation(v.shader, "mode");
 	v.locSkinning = GetShaderLocation(v.shader, "skinning");
 	v.locBone = GetShaderLocation(v.shader, "bone");
@@ -444,32 +453,55 @@ int main(int argc, char** argv)
 	static LoadedFile file;
 	static Page pages[PAGE_COUNT];
 	int page = PAGE_OVERVIEW, loaded = -1, shotStep = 0, shotFrames = 0;
-	int current = list.current;
+	int current = browsing ? -1 : list.current;
 	float listScroll = 0;
 	bool scrollListToCurrent = true;
 
 	while (!WindowShouldClose())
 	{
 		ArenaClear(frame);
-		// A folder or a model dropped on the window: the list becomes that
+		float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+		// A folder or a model dropped on the window, or picked in the browser: the list
+		// becomes that
+		const char* opened = NULL;
 		if (IsFileDropped())
 		{
 			FilePathList dropped = LoadDroppedFiles();
-			if (dropped.count > 0)
-			{
-				OpenPath(&list, dropped.paths[0]);
-				files = list.files;
-				names = list.names;
-				current = list.current;
-				loaded = -1;
-				listScroll = 0;
-				scrollListToCurrent = true;
-				UnloadFile(&file);
-				for (int p = 0; p < PAGE_COUNT; p++) ClearPage(&pages[p]);
-			}
+			if (dropped.count > 0) opened = PushStringF(frame, "%s", dropped.paths[0]);
 			UnloadDroppedFiles(dropped);
 		}
-		float W = (float)GetScreenWidth(), H = (float)GetScreenHeight();
+		bool wasBrowsing = browsing;
+		if (browsing && !opened)
+		{
+			bool canCancel = list.root != NULL, cancelled = canCancel && IsKeyPressed(KEY_O);
+			float width = fminf(W - 80, 800);
+			UIBegin(&ui, (float)GetTime());
+			opened = BrowserUI(&browser, &ui, (Rectangle){ (W - width) / 2, 40, width, H - 80 }, canCancel, &cancelled);
+			UIEnd(&ui);
+			if (cancelled) browsing = false;
+		}
+		if (opened)
+		{
+			OpenPath(&list, opened);
+			files = list.files;
+			names = list.names;
+			current = list.current;
+			loaded = -1;
+			listScroll = 0;
+			scrollListToCurrent = true;
+			browsing = false;
+			UnloadFile(&file);
+			for (int p = 0; p < PAGE_COUNT; p++) ClearPage(&pages[p]);
+		}
+		if (wasBrowsing)   // (the frame it closes in too: the keys that closed it stay its own)
+		{
+			BeginDrawing();
+			ClearBackground((Color){ 22, 23, 28, 255 });
+			UIDraw(&ui);
+			EndDrawing();
+			if (!browsing) ui.focus = -1;
+			continue;
+		}
 		Rectangle viewArea = { LIST_WIDTH, 0, W - LIST_WIDTH - INFO_WIDTH, H };
 
 		// --shot: a picture of each page (the skeleton showing), then one in the uv view
@@ -511,6 +543,7 @@ int main(int argc, char** argv)
 		// The file list
 		UIBeginArea(&ui, (Rectangle){ 0, 0, LIST_WIDTH, H });
 		UILabel(&ui, TextFormat("%d models  (up / down)", files.count), ToneColor(TONE_HEAD));
+		bool browse = UIButton(&ui, "open another (O)") || IsKeyPressed(KEY_O);
 		UIBeginScroll(&ui, H - ui.cursor.y - 10, &listScroll);
 		float rowTop = ui.cursor.y;
 		for (unsigned i = 0; i < files.count; i++)
@@ -590,6 +623,13 @@ int main(int argc, char** argv)
 			v.distance *= powf(0.88f, GetMouseWheelMove());
 		}
 
+		if (browse && !shot)
+		{
+			BrowserGoTo(&browser, DirectoryExists(list.root) ? list.root : GetWorkingDirectory());
+			browsing = true;
+			ui.focus = -1;
+		}
+
 		// ---- Drawing -------------------------------------------------------------------------
 		DrawView(&v, &file, viewArea, frame);
 		BeginDrawing();
@@ -605,8 +645,8 @@ int main(int argc, char** argv)
 			// Nothing to show: say how to get something
 			int cy = (int)H / 2 - 60;
 			DrawDemoText(TextFormat("No .gltf or .glb models under %s", list.root), x, cy, 24, ToneColor(TONE_WARN));
-			DrawDemoText("Drop a folder (or a model) onto this window,", x, cy + 40, 20, ToneColor(TONE_TEXT));
-			DrawDemoText("or start it with one:   ./run.sh ~/headhunter/assets", x, cy + 68, 20, ToneColor(TONE_TEXT));
+			DrawDemoText("Press O to pick another folder, or drop one (or a model)", x, cy + 40, 20, ToneColor(TONE_TEXT));
+			DrawDemoText("onto this window", x, cy + 68, 20, ToneColor(TONE_TEXT));
 		}
 		else if (!file.modelOk) DrawDemoText("raylib couldn't load this one: the pages say what's in it", x, 64, 16, ToneColor(TONE_WARN));
 		DrawDemoText("drag turn   right-drag slide   wheel zoom   up/down model   1-7 page   tab the panel", x, (int)H - 46, 16, ToneColor(TONE_DIM));
@@ -629,7 +669,8 @@ int main(int argc, char** argv)
 	if (v.canvas.id) UnloadRenderTexture(v.canvas);
 	UnloadShader(v.shader);
 	if (list.files.paths) UnloadDirectoryFiles(list.files);
-	ArenaRelease(list.arena);
+	if (list.arena) ArenaRelease(list.arena);
+	if (browser.arena) ArenaRelease(browser.arena);
 	ArenaRelease(frame);
 	ArenaRelease(program);
 	CloseWindow();

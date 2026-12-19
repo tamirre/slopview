@@ -2,9 +2,10 @@
 // so text drawn far smaller than the atlas stays smooth instead of shimmering.
 
 #include "font.h"
+#include "embed.h"
 #include <stddef.h>
 
-#define FONT_PATH "../assets/fonts/m6x11plus.ttf"   // next to bin/
+EMBED(FONT_TTF, "assets/fonts/m6x11plus.ttf");
 #define FONT_SIZE (144)
 
 static Font s_font;
@@ -12,8 +13,8 @@ static bool s_loaded;
 
 void LoadDemoFont(void)
 {
-	s_font = LoadFontEx(TextFormat("%s" FONT_PATH, GetApplicationDirectory()), FONT_SIZE, NULL, 0);
-	if (s_font.texture.id == 0 || s_font.texture.id == GetFontDefault().texture.id) { s_font = GetFontDefault(); return; }   // (missing: raylib's)
+	s_font = LoadFontFromMemory(".ttf", FONT_TTF, EMBED_SIZE(FONT_TTF), FONT_SIZE, NULL, 0);
+	if (s_font.texture.id == 0 || s_font.texture.id == GetFontDefault().texture.id) { s_font = GetFontDefault(); return; }   // (failed: raylib's)
 	GenTextureMipmaps(&s_font.texture);
 	SetTextureFilter(s_font.texture, TEXTURE_FILTER_TRILINEAR);
 	s_loaded = true;

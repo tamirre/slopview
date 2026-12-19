@@ -11,6 +11,7 @@ Made for [headhunter](https://github.com/tamirre/headhunter)'s assets, built the
 mode UI.
 
 ```
+./run.sh                                      # pick a folder or a model in the window
 ./run.sh ~/headhunter/assets                  # every model under it (or drop a folder on the window)
 ./run.sh path/to/model.glb                    # that one (the others next to it in the list)
 ./run.sh ~/headhunter/assets --check          # load every one, a line about each, then quit
@@ -19,6 +20,14 @@ mode UI.
 
 Needs the system raylib (`pacman -S raylib`, or one installed in `/usr/local`). Under WSL,
 `run.sh` sets `GALLIUM_DRIVER=d3d12` so it draws on the GPU, not in software.
+
+`./build.sh windows` builds `bin/slopview.exe` from Linux, with mingw-w64
+(`apt install gcc-mingw-w64-x86-64`). It downloads raylib's Windows build into `deps/` the first
+time, and the exe needs no dlls. `./build.sh all` builds both.
+
+The font and the shaders are compiled in, so `bin/slopview` can be copied elsewhere on its own
+(to an x86-64 Linux with a glibc at least as new as the build machine's; if raylib was linked
+as a shared library, it's needed there too).
 
 | | |
 |---|---|
@@ -31,6 +40,7 @@ Needs the system raylib (`pacman -S raylib`, or one installed in `/usr/local`). 
 | [ ] | the previous / next bone (red in the skeleton; the one the weights view shows) |
 | SPACE | pause the clip (the View panel's time slider scrubs it) |
 | F | frame the model |
+| O | open another folder or model |
 | Tab, Enter, left / right | move through the View panel, press, change a value |
 | PgUp PgDn Home End | scroll the page |
 
@@ -83,8 +93,11 @@ bones' matrices.
 src/main.c     the file list, loading (cgltf and raylib), the view and its switches, the UI
 src/info.c     the pages: everything in a glTF file as lines of text
 src/ui.c       the immediate mode UI
+src/browser.c  the folder picker
 src/arena.h    arenas (slop3d's)
 src/gltf.c/h   cgltf, renamed
+src/nogamepad.c  Windows: keeps raylib from looking for gamepads (slow to start)
+src/embed.h    files compiled into the binary (the font, the shaders)
 shaders/       the view's shader: skinning, and the view modes
 ```
 

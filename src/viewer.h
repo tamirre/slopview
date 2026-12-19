@@ -44,5 +44,6 @@ void BuildPages(Page pages[PAGE_COUNT], const LoadedFile* file, int clip);
 void BuildAnimationPage(Page* page, const LoadedFile* file, int clip);   // (again when the clip changes)
 void FreePage(Page* page);
 void ClearPage(Page* page);
+Color ToneColor(int tone);   // (main.c)
 
 #endif
